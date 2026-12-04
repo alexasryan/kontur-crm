@@ -11,3 +11,4 @@ data/
 coverage/
 artifacts/
 .DS_Store
+pages-dist/

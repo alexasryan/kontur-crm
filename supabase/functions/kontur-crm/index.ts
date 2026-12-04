@@ -1,6 +1,7 @@
 /**
  * Kontur CRM production API. Deploy with verify_jwt=false: Sites requests use
- * a revocable bridge bearer; public provider callbacks verify provider secrets.
+ * a revocable bridge bearer; GitHub Pages uses verified, explicitly allowlisted
+ * Supabase Auth users. Public provider callbacks verify provider secrets.
  * No Supabase key or bridge bearer is ever returned to a visitor.
  */
 type Json = Record<string, any>;
@@ -8,6 +9,8 @@ type Dependencies = { env: Record<string, string | undefined>; fetch?: typeof fe
 const PROVIDERS: Record<string, string> = { telegram: 'Telegram', whatsapp: 'WhatsApp', avito: 'Avito', vk: 'ВКонтакте', instagram: 'Instagram', tiktok: 'TikTok', custom: 'Webhook / другая площадка' };
 const STAGES = ['new', 'contact', 'proposal', 'negotiation', 'won', 'lost'];
 const UUID = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
+const PAGES_ORIGIN = 'https://alexasryan.github.io';
+type AuthContext = { workspaceId: string; kind: 'bridge' | 'pages' };
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const isoNow = () => new Date().toISOString();
@@ -124,12 +127,71 @@ export function createHandler(dependencies: Dependencies): (request: Request) =>
     return content ? JSON.parse(content) : null;
   }
   const rpc = (name: string, args: Json) => rest(`rpc/kontur_crm_${name}`, {}, { method: 'POST', body: args });
-  async function workspace(req: Request): Promise<string> {
+  async function authRequest(path: string, method: string, body?: Json, accessToken = serviceKey): Promise<Json> {
+    let response: Response;
+    try {
+      response = await fetcher(`${supabase}/auth/v1/${path}`, { method, headers: { apikey: serviceKey, Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(10000) });
+    } catch { fail('Сервис входа временно недоступен', 503); }
+    let data: Json = {};
+    try { data = await response.json(); } catch { /* Do not forward upstream bodies. */ }
+    if (!response.ok) {
+      if (path === 'user') fail('Сессия истекла. Войдите снова.', 401);
+      if (response.status === 409 || ['email_exists', 'user_already_exists'].includes(data.code || data.error_code) || /already.*(?:registered|exists)/i.test(String(data.msg || data.message || data.error_description || ''))) fail('Для этого email уже существует аккаунт Supabase. Он не был изменён. Требуется проверить привязку аккаунта.', 409);
+      if (response.status === 429) fail('Слишком много попыток. Попробуйте позже.', 429);
+      if (response.status === 422 || response.status === 400) fail('Supabase отклонил email или пароль. Используйте другой надёжный пароль.', 400);
+      fail('Не удалось настроить вход. Повторите попытку.', 503);
+    }
+    return data.user || data;
+  }
+  async function getAuth(req: Request): Promise<AuthContext> {
     const match = /^Bearer ([^\s]+)$/i.exec(req.headers.get('authorization') || '');
-    if (!match || match[1].length < 32 || match[1].length > 512) fail('Требуется вход через сайт CRM', 401);
-    const rows = await rest('kontur_crm_bridge', { token_hash: `eq.${await sha256(match[1])}`, select: 'workspace_id', limit: '1' });
-    if (!rows?.[0]?.workspace_id || !UUID.test(rows[0].workspace_id)) fail('Доступ CRM отозван или не настроен', 401);
-    return rows[0].workspace_id;
+    if (!match || match[1].length < 32 || match[1].length > 16384) fail('Требуется вход в CRM', 401);
+    const token = match[1];
+    // JWT claims are never trusted locally: Auth must verify the live session.
+    if (/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)) {
+      const user = await authRequest('user', 'GET', undefined, token);
+      if (!UUID.test(user.id || '') || user.is_anonymous || typeof user.email !== 'string' || typeof user.email_confirmed_at !== 'string' || !Number.isFinite(Date.parse(user.email_confirmed_at))) fail('Нужен подтверждённый аккаунт владельца CRM', 403);
+      const email = user.email.trim().toLowerCase();
+      const allowed = await rest('kontur_crm_pages_access', { email: `eq.${email}`, auth_user_id: `eq.${user.id}`, select: 'workspace_id,auth_user_id', limit: '1' });
+      if (!allowed?.[0] || allowed[0].auth_user_id !== user.id || !UUID.test(allowed[0].workspace_id || '')) fail('Этот аккаунт не имеет доступа к CRM', 403);
+      return { workspaceId: allowed[0].workspace_id, kind: 'pages' };
+    }
+    if (token.length > 512) fail('Требуется вход в CRM', 401);
+    const allowed = await rest('kontur_crm_bridge', { token_hash: `eq.${await sha256(token)}`, select: 'workspace_id', limit: '1' });
+    if (!allowed?.[0]?.workspace_id || !UUID.test(allowed[0].workspace_id)) fail('Доступ CRM отозван или не настроен', 401);
+    return { workspaceId: allowed[0].workspace_id, kind: 'bridge' };
+  }
+  async function setupPages(req: Request, auth: AuthContext): Promise<Response> {
+    if (auth.kind !== 'bridge') fail('Настройка входа доступна только через приватный сайт владельца', 403);
+    if (req.method === 'GET') {
+      const allowed = await rest('kontur_crm_pages_access', { workspace_id: `eq.${auth.workspaceId}`, select: 'email,auth_user_id', order: 'email.asc' });
+      const accounts = allowed.map((row: Json) => ({ email: row.email, configured: !!row.auth_user_id }));
+      return json({ configured: accounts.some((account: Json) => account.configured), accounts, ...(accounts.length === 1 ? { email: accounts[0].email } : {}) });
+    }
+    if (req.method !== 'POST') fail('Метод не поддерживается', 405);
+    const { input } = await readJson(req);
+    const email = text(input.email, 320).toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail('Укажите корректный email');
+    const password = input.password;
+    if (typeof password !== 'string' || password.length < 16 || encoder.encode(password).length > 72) fail('Пароль должен содержать от 16 символов и не больше 72 байт');
+    const allowed = await rest('kontur_crm_pages_access', { workspace_id: `eq.${auth.workspaceId}`, email: `eq.${email}`, select: 'email,auth_user_id', limit: '1' });
+    if (!allowed[0]) fail('Этот email не добавлен владельцем в список доступа', 403);
+    let user: Json;
+    const existingId = allowed[0].auth_user_id;
+    if (existingId) {
+      identifier(existingId);
+      const current = await authRequest(`admin/users/${existingId}`, 'GET');
+      if (current.id !== existingId || typeof current.email !== 'string' || current.email.trim().toLowerCase() !== email || current.is_anonymous) fail('Привязка аккаунта требует проверки владельцем', 409);
+      user = await authRequest(`admin/users/${existingId}`, 'PUT', { password, email_confirm: true });
+      if (user.id !== existingId) fail('Не удалось подтвердить обновление аккаунта', 503);
+    } else {
+      user = await authRequest('admin/users', 'POST', { email, password, email_confirm: true });
+      if (!UUID.test(user.id || '') || typeof user.email !== 'string' || user.email.trim().toLowerCase() !== email) fail('Не удалось подтвердить созданный аккаунт', 503);
+      // A stale/concurrent setup cannot overwrite an existing user binding.
+      const bound = await rest('kontur_crm_pages_access', { workspace_id: `eq.${auth.workspaceId}`, email: `eq.${email}`, auth_user_id: 'is.null' }, { method: 'PATCH', body: { auth_user_id: user.id } });
+      if (!bound?.length || bound[0].auth_user_id !== user.id) fail('Аккаунт создан, но привязка требует проверки владельцем. Пароль не был показан или сохранён в CRM.', 409);
+    }
+    return json({ ok: true, email, configured: true, updated: !!existingId });
   }
   async function rows(collection: string, workspaceId: string): Promise<Json[]> {
     const result: Json[] = [];
@@ -245,7 +307,7 @@ export function createHandler(dependencies: Dependencies): (request: Request) =>
     return json({ ok: true, ...results[0] }, results[0]?.duplicate ? 200 : 201);
   }
 
-  return async function handler(req: Request): Promise<Response> {
+  async function handle(req: Request): Promise<Response> {
     try {
       if (!supabase.startsWith('https://') || !serviceKey) fail('Сервер CRM ещё не настроен', 503);
       const url = new URL(req.url);
@@ -257,8 +319,12 @@ export function createHandler(dependencies: Dependencies): (request: Request) =>
       const publicCallback = /^\/webhooks\/([a-f\d-]+)$/i.exec(path);
       if (publicCallback) return await webhook(req, publicCallback[1], url);
       if (!path.startsWith('/api/')) fail('Маршрут не найден', 404);
-      const workspaceId = await workspace(req);
-      if (path === '/api/auth' && req.method === 'GET') return json({ required: false, authenticated: true, demo: false, authMode: 'sites' });
+      const auth = await getAuth(req);
+      const workspaceId = auth.workspaceId;
+      if (path === '/api/pages/status' && req.method === 'GET') return await setupPages(req, auth);
+      if (path === '/api/pages/setup' && req.method === 'POST') return await setupPages(req, auth);
+      if (path.startsWith('/api/pages/')) fail('Маршрут не найден', 404);
+      if (path === '/api/auth' && req.method === 'GET') return json({ required: false, authenticated: true, demo: false, authMode: auth.kind === 'pages' ? 'supabase' : 'sites' });
       if (path === '/api/logout' && req.method === 'POST') return json({ ok: true, delegated: true });
       if (path === '/api/state' && req.method === 'GET') {
         const [leads, tasks, channels] = await Promise.all([rows('leads', workspaceId), rows('tasks', workspaceId), integrations(workspaceId)]);
@@ -352,6 +418,31 @@ export function createHandler(dependencies: Dependencies): (request: Request) =>
       // Never log headers, tokens, raw provider payloads or database errors.
       return json({ error: 'Ошибка сервера CRM' }, 500);
     }
+  }
+  return async function handler(req: Request): Promise<Response> {
+    const url = new URL(req.url);
+    const marker = url.pathname.indexOf('/kontur-crm');
+    const path = marker >= 0 ? url.pathname.slice(marker + '/kontur-crm'.length) : url.pathname;
+    const isApi = path.startsWith('/api/');
+    const requestOrigin = req.headers.get('origin');
+    // Sites server-to-server requests have no Origin. Browser API requests are
+    // allowed from this exact GitHub Pages origin, without cookie credentials.
+    if (isApi && requestOrigin && requestOrigin !== PAGES_ORIGIN) return json({ error: 'Недопустимый источник запроса' }, 403);
+    let response: Response;
+    if (isApi && req.method === 'OPTIONS') {
+      if (requestOrigin !== PAGES_ORIGIN) return json({ error: 'Недопустимый источник запроса' }, 403);
+      const method = req.headers.get('access-control-request-method') || '';
+      const headers = (req.headers.get('access-control-request-headers') || '').toLowerCase().split(',').map(value => value.trim()).filter(Boolean);
+      if (!['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'].includes(method) || headers.some(value => !['authorization', 'content-type', 'apikey'].includes(value))) response = json({ error: 'Недопустимый preflight-запрос' }, 403);
+      else response = new Response(null, { status: 204, headers: { 'Access-Control-Allow-Methods': 'GET, POST, PATCH, PUT, DELETE, OPTIONS', 'Access-Control-Allow-Headers': 'Authorization, Content-Type, apikey', 'Access-Control-Max-Age': '600' } });
+    } else response = await handle(req);
+    if (isApi && requestOrigin === PAGES_ORIGIN) {
+      const headers = new Headers(response.headers);
+      headers.set('Access-Control-Allow-Origin', PAGES_ORIGIN);
+      headers.append('Vary', 'Origin');
+      return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+    }
+    return response;
   };
 }
 

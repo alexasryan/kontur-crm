@@ -2,6 +2,10 @@ import {assets} from './assets.mjs';
 const json=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 export async function handleRequest(request,env={},fetcher=globalThis.fetch.bind(globalThis)){
  const url=new URL(request.url);
+ if(url.pathname==='/pages-setup'){
+  if(!request.headers.get('oai-authenticated-user-id'))return Response.redirect(url.origin+'/signin-with-chatgpt?returnTo=%2Fpages-setup',302);
+  url.pathname='/pages-setup.html';
+ }
  if(url.pathname.startsWith('/api/')){
   const user=request.headers.get('oai-authenticated-user-id');
   if(!user&&url.pathname!=='/api/health')return json({error:'Войдите через ChatGPT',signInUrl:'/signin-with-chatgpt?returnTo=%2F'},401);
@@ -24,6 +28,7 @@ export async function handleRequest(request,env={},fetcher=globalThis.fetch.bind
  }
  if(!['GET','HEAD'].includes(request.method))return json({error:'Метод не поддерживается'},405);
  let path;try{path=decodeURIComponent(url.pathname)}catch{return json({error:'Некорректный адрес'},400)}
+ if(path==='/pages-setup.html'&&!request.headers.get('oai-authenticated-user-id'))return json({error:'Требуется вход'},401);
  const asset=assets[path==='/'?'/index.html':path];
  if(!asset)return new Response('Не найдено',{status:404});
  return new Response(request.method==='HEAD'?null:asset.content,{headers:{'Content-Type':asset.type,'Cache-Control':'no-cache','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",'Referrer-Policy':'same-origin'}});
