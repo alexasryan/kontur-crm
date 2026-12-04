@@ -27,6 +27,8 @@ jobs:
         env:
           SUPABASE_PUBLISHABLE_KEY: sb_publishable_nD_4LnubAGTKINGGuehl9g_NQyan3YL
       - uses: actions/configure-pages@v5
+        with:
+          enablement: true
       - uses: actions/upload-pages-artifact@v3
         with:
           path: pages-dist
