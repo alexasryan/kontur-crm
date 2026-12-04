@@ -1,0 +1,1 @@
+export const platformConfig={"mode":"pages","supabaseUrl":"https://mzcdiazfsmcwhjqiqvtj.supabase.co","publishableKey":"sb_publishable_nD_4LnubAGTKINGGuehl9g_NQyan3YL","setupUrl":"https://kontur-crm-workspace.warmmacaron4.chatgpt.site/pages-setup"};
