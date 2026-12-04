@@ -1,0 +1,24 @@
+name: Проверка CRM
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Проверка синтаксиса Worker
+        run: node --check server/worker.mjs
+      - name: Проверка синтаксиса локального адаптера
+        run: node --check server/dev.mjs
+      - name: Проверка синтаксиса интерфейса
+        run: find public -name '*.js' -exec node --check {} \;
+      - name: Сборка
+        run: npm run build
+      - name: Проверки
+        run: npm test

@@ -1,0 +1,17 @@
+.git
+.github
+node_modules
+.env
+.env.*
+!.env.example
+data
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+*.log
+artifacts
+coverage
+.openai
+README.md
+tests
