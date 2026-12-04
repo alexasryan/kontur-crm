@@ -119,7 +119,7 @@ function openConfiguration(channel, ctx) {
     const values = new FormData(e.target);
     const body = {};
     for (const [key,value] of values) { if (String(value).trim()) body[key] = String(value).trim(); }
-    if (!current.configured && !['whatsapp','instagram'].includes(channel.id) && !body.webhookSecret) { error.textContent = 'Укажите секрет webhook длиной от 16 символов.'; return; }
+    if (!current.configured && !['telegram','whatsapp','instagram'].includes(channel.id) && !body.webhookSecret) { error.textContent = 'Укажите секрет webhook длиной от 16 символов.'; return; }
     if (channel.id === 'telegram' && !current.configured && !body.token) { error.textContent = 'Укажите токен Telegram-бота.'; return; }
     if (!current.configured && ['whatsapp','instagram'].includes(channel.id) && (!body.appSecret || !body.verifyToken)) { error.textContent = 'Для Meta укажите App Secret и Verify Token.'; return; }
     if (!current.configured && channel.id === 'vk' && !body.confirmationCode) { error.textContent = 'Укажите код подтверждения из Callback API сообщества VK.'; return; }
