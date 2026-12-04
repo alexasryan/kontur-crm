@@ -41,9 +41,9 @@ function fixture() {
   const tables = {
     kontur_crm_bridge: [{ token_hash: hash(bridgeToken), workspace_id: workspaceA }],
     kontur_crm_pages_access: [
-      { email: owner.email, workspace_id: workspaceA, auth_user_id: ownerId },
-      { email: 'new@example.invalid', workspace_id: workspaceA, auth_user_id: null },
-      { email: 'foreign@example.invalid', workspace_id: workspaceB, auth_user_id: foreignId },
+      { email: owner.email, workspace_id: workspaceA, auth_user_id: ownerId, role: 'admin', active: true, name: 'Owner' },
+      { email: 'new@example.invalid', workspace_id: workspaceA, auth_user_id: null, role: 'admin', active: true, name: 'New owner' },
+      { email: 'foreign@example.invalid', workspace_id: workspaceB, auth_user_id: foreignId, role: 'employee', active: true, name: 'Foreign' },
     ],
     kontur_crm_leads: [
       { id: '66666666-6666-4666-8666-666666666666', workspace_id: workspaceA, body: { id: '66666666-6666-4666-8666-666666666666', name: 'Owner client', source: 'manual', stage: 'new', value: 100 } },
@@ -231,7 +231,7 @@ test('owner bridge can provision only explicitly approved Pages accounts', async
       } }));
       assert.equal(response.status, 403);
     }
-    for (const password of ['short', 'x'.repeat(73), 'я'.repeat(37)]) {
+    for (const password of ['1234567', 'x'.repeat(73), 'я'.repeat(37)]) {
       const response = await handler(request('/api/pages/setup', { token: bridgeToken, requestOrigin: null, method: 'POST', body: { email: 'owner@example.invalid', password } }));
       assert.equal(response.status, 400);
     }

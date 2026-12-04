@@ -10,7 +10,7 @@ const PROVIDERS: Record<string, string> = { telegram: 'Telegram', whatsapp: 'Wha
 const STAGES = ['new', 'contact', 'proposal', 'negotiation', 'won', 'lost'];
 const UUID = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
 const PAGES_ORIGIN = 'https://alexasryan.github.io';
-type AuthContext = { workspaceId: string; kind: 'bridge' | 'pages' };
+type AuthContext = { workspaceId: string; kind: 'bridge' | 'pages'; role: 'admin' | 'employee'; email: string; name: string; userId: string | null };
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const isoNow = () => new Date().toISOString();
@@ -20,6 +20,10 @@ function text(value: unknown, limit = 500): string {
   if (value === undefined || value === null) return '';
   if (typeof value !== 'string') fail('Ожидалась строка');
   return value.trim().slice(0, limit);
+}
+function passwordInput(value: unknown): string {
+  if (typeof value !== 'string' || value.length < 8 || encoder.encode(value).length > 72) fail('Пароль должен содержать от 8 символов и не больше 72 байт');
+  return value;
 }
 function identifier(value: string): string { if (!UUID.test(value)) fail('Некорректный идентификатор', 400); return value; }
 function json(value: unknown, status = 200): Response {
@@ -150,21 +154,21 @@ export function createHandler(dependencies: Dependencies): (request: Request) =>
     // JWT claims are never trusted locally: Auth must verify the live session.
     if (/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)) {
       const user = await authRequest('user', 'GET', undefined, token);
-      if (!UUID.test(user.id || '') || user.is_anonymous || typeof user.email !== 'string' || typeof user.email_confirmed_at !== 'string' || !Number.isFinite(Date.parse(user.email_confirmed_at))) fail('Нужен подтверждённый аккаунт владельца CRM', 403);
+      if (!UUID.test(user.id || '') || user.is_anonymous || typeof user.email !== 'string' || typeof user.email_confirmed_at !== 'string' || !Number.isFinite(Date.parse(user.email_confirmed_at))) fail('Нужен подтверждённый аккаунт CRM', 403);
       const email = user.email.trim().toLowerCase();
-      const allowed = await rest('kontur_crm_pages_access', { email: `eq.${email}`, auth_user_id: `eq.${user.id}`, select: 'workspace_id,auth_user_id', limit: '1' });
-      if (!allowed?.[0] || allowed[0].auth_user_id !== user.id || !UUID.test(allowed[0].workspace_id || '')) fail('Этот аккаунт не имеет доступа к CRM', 403);
-      return { workspaceId: allowed[0].workspace_id, kind: 'pages' };
+      const allowed = await rest('kontur_crm_pages_access', { email: `eq.${email}`, auth_user_id: `eq.${user.id}`, select: 'workspace_id,auth_user_id,role,active,name', limit: '1' });
+      if (!allowed?.[0] || allowed[0].auth_user_id !== user.id || !UUID.test(allowed[0].workspace_id || '') || allowed[0].active !== true || !['admin', 'employee'].includes(allowed[0].role)) fail('Этот аккаунт не имеет доступа к CRM или отключён', 403);
+      return { workspaceId: allowed[0].workspace_id, kind: 'pages', role: allowed[0].role, email, name: typeof allowed[0].name === 'string' ? allowed[0].name : '', userId: user.id };
     }
     if (token.length > 512) fail('Требуется вход в CRM', 401);
     const allowed = await rest('kontur_crm_bridge', { token_hash: `eq.${await sha256(token)}`, select: 'workspace_id', limit: '1' });
     if (!allowed?.[0]?.workspace_id || !UUID.test(allowed[0].workspace_id)) fail('Доступ CRM отозван или не настроен', 401);
-    return { workspaceId: allowed[0].workspace_id, kind: 'bridge' };
+    return { workspaceId: allowed[0].workspace_id, kind: 'bridge', role: 'admin', email: '', name: 'Владелец', userId: null };
   }
   async function setupPages(req: Request, auth: AuthContext): Promise<Response> {
     if (auth.kind !== 'bridge') fail('Настройка входа доступна только через приватный сайт владельца', 403);
     if (req.method === 'GET') {
-      const allowed = await rest('kontur_crm_pages_access', { workspace_id: `eq.${auth.workspaceId}`, select: 'email,auth_user_id', order: 'email.asc' });
+      const allowed = await rest('kontur_crm_pages_access', { workspace_id: `eq.${auth.workspaceId}`, role: 'eq.admin', select: 'email,auth_user_id', order: 'email.asc' });
       const accounts = allowed.map((row: Json) => ({ email: row.email, configured: !!row.auth_user_id }));
       return json({ configured: accounts.some((account: Json) => account.configured), accounts, ...(accounts.length === 1 ? { email: accounts[0].email } : {}) });
     }
@@ -172,9 +176,8 @@ export function createHandler(dependencies: Dependencies): (request: Request) =>
     const { input } = await readJson(req);
     const email = text(input.email, 320).toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail('Укажите корректный email');
-    const password = input.password;
-    if (typeof password !== 'string' || password.length < 16 || encoder.encode(password).length > 72) fail('Пароль должен содержать от 16 символов и не больше 72 байт');
-    const allowed = await rest('kontur_crm_pages_access', { workspace_id: `eq.${auth.workspaceId}`, email: `eq.${email}`, select: 'email,auth_user_id', limit: '1' });
+    const password = passwordInput(input.password);
+    const allowed = await rest('kontur_crm_pages_access', { workspace_id: `eq.${auth.workspaceId}`, email: `eq.${email}`, role: 'eq.admin', select: 'email,auth_user_id', limit: '1' });
     if (!allowed[0]) fail('Этот email не добавлен владельцем в список доступа', 403);
     let user: Json;
     const existingId = allowed[0].auth_user_id;
@@ -188,10 +191,81 @@ export function createHandler(dependencies: Dependencies): (request: Request) =>
       user = await authRequest('admin/users', 'POST', { email, password, email_confirm: true });
       if (!UUID.test(user.id || '') || typeof user.email !== 'string' || user.email.trim().toLowerCase() !== email) fail('Не удалось подтвердить созданный аккаунт', 503);
       // A stale/concurrent setup cannot overwrite an existing user binding.
-      const bound = await rest('kontur_crm_pages_access', { workspace_id: `eq.${auth.workspaceId}`, email: `eq.${email}`, auth_user_id: 'is.null' }, { method: 'PATCH', body: { auth_user_id: user.id } });
+      const bound = await rest('kontur_crm_pages_access', { workspace_id: `eq.${auth.workspaceId}`, email: `eq.${email}`, role: 'eq.admin', auth_user_id: 'is.null' }, { method: 'PATCH', body: { auth_user_id: user.id } });
       if (!bound?.length || bound[0].auth_user_id !== user.id) fail('Аккаунт создан, но привязка требует проверки владельцем. Пароль не был показан или сохранён в CRM.', 409);
     }
     return json({ ok: true, email, configured: true, updated: !!existingId });
+  }
+  function requireAdmin(auth: AuthContext): void {
+    if (auth.role !== 'admin') fail('Это действие доступно только администратору', 403);
+  }
+  function publicEmployee(row: Json): Json {
+    return { id: row.auth_user_id || null, email: row.email, name: typeof row.name === 'string' ? row.name : '', role: row.role, active: row.active === true };
+  }
+  async function employees(req: Request, auth: AuthContext, id?: string): Promise<Response> {
+    requireAdmin(auth);
+    if (!id && req.method === 'GET') {
+      const result: Json[] = [];
+      for (let offset = 0; ; offset += 1000) {
+        const chunk = await rest('kontur_crm_pages_access', { workspace_id: `eq.${auth.workspaceId}`, select: 'email,auth_user_id,name,role,active', order: 'email.asc', limit: '1000', offset: String(offset) });
+        result.push(...chunk.map(publicEmployee));
+        if (chunk.length < 1000) return json(result);
+      }
+    }
+    if (!id && req.method === 'POST') {
+      const { input } = await readJson(req);
+      const email = text(input.email, 320).toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail('Укажите корректный email');
+      const password = passwordInput(input.password);
+      const name = text(input.name, 200);
+      // Email is a global unique key. Read only its existence: never disclose
+      // another workspace, reuse its binding, or reset an existing Auth user.
+      const conflict = await rest('kontur_crm_pages_access', { email: `eq.${email}`, select: 'email', limit: '1' });
+      if (conflict?.length) fail('Этот email уже используется. Существующий аккаунт не был изменён.', 409);
+      const user = await authRequest('admin/users', 'POST', { email, password, email_confirm: true });
+      if (!UUID.test(user.id || '') || typeof user.email !== 'string' || user.email.trim().toLowerCase() !== email) fail('Не удалось подтвердить созданный аккаунт', 503);
+      const row = { email, workspace_id: auth.workspaceId, auth_user_id: user.id, role: 'employee', active: true, name };
+      try {
+        await rest('kontur_crm_pages_access', {}, { method: 'POST', body: row });
+      } catch (error) {
+        // A confirmed conflict means this insert never committed. Clean up only
+        // the Auth user freshly created by this request, never existing users.
+        if (error instanceof ApiError && error.status === 409) {
+          try { await authRequest(`admin/users/${user.id}`, 'DELETE'); } catch { /* No credential or upstream error logging. */ }
+          fail('Email был занят одновременно другим запросом. Доступ сотруднику не выдан.', 409);
+        }
+        // On an ambiguous network error do not delete: the insert may have
+        // committed. Its mapping remains the sole authority for CRM access.
+        throw error;
+      }
+      return json(publicEmployee(row), 201);
+    }
+    if (id && req.method === 'PATCH') {
+      identifier(id);
+      const found = await rest('kontur_crm_pages_access', { workspace_id: `eq.${auth.workspaceId}`, auth_user_id: `eq.${id}`, select: 'email,auth_user_id,name,role,active', limit: '1' });
+      const target = found[0];
+      if (!target) fail('Сотрудник не найден', 404);
+      if (target.role !== 'employee' || auth.userId === id) fail('Нельзя изменять собственный аккаунт или администратора через управление сотрудниками', 403);
+      const { input } = await readJson(req);
+      const changes: Json = {};
+      if ('active' in input) { if (typeof input.active !== 'boolean') fail('active должен быть boolean'); changes.active = input.active; }
+      if ('name' in input) changes.name = text(input.name, 200);
+      const password = 'password' in input ? passwordInput(input.password) : null;
+      if (!Object.keys(changes).length && password === null) fail('Укажите имя, статус или новый пароль');
+      if (password !== null) {
+        const current = await authRequest(`admin/users/${id}`, 'GET');
+        if (current.id !== id || typeof current.email !== 'string' || current.email.trim().toLowerCase() !== target.email || current.is_anonymous) fail('Привязка аккаунта требует проверки владельцем', 409);
+        const updated = await authRequest(`admin/users/${id}`, 'PUT', { password });
+        if (updated.id !== id) fail('Не удалось подтвердить обновление аккаунта', 503);
+      }
+      if (Object.keys(changes).length) {
+        const saved = await rest('kontur_crm_pages_access', { workspace_id: `eq.${auth.workspaceId}`, auth_user_id: `eq.${id}`, role: 'eq.employee' }, { method: 'PATCH', body: changes });
+        if (!saved?.[0]) fail('Сотрудник был изменён другим запросом. Обновите список.', 409);
+        return json(publicEmployee(saved[0]));
+      }
+      return json(publicEmployee(target));
+    }
+    fail('Метод не поддерживается', 405);
   }
   async function rows(collection: string, workspaceId: string): Promise<Json[]> {
     const result: Json[] = [];
@@ -328,13 +402,18 @@ export function createHandler(dependencies: Dependencies): (request: Request) =>
       if (path === '/api/logout' && req.method === 'POST') return json({ ok: true, delegated: true });
       if (path === '/api/state' && req.method === 'GET') {
         const [leads, tasks, channels] = await Promise.all([rows('leads', workspaceId), rows('tasks', workspaceId), integrations(workspaceId)]);
-        return json({ leads, tasks, integrations: channels, demo: false, authenticated: true });
+        return json({ leads, tasks, integrations: channels, demo: false, authenticated: true, currentUser: { role: auth.role, email: auth.email, name: auth.name } });
       }
+      if (path === '/api/employees') return await employees(req, auth);
+      const employeeRoute = /^\/api\/employees\/([a-f\d-]+)$/i.exec(path);
+      if (employeeRoute) return await employees(req, auth, employeeRoute[1]);
+      if (path.startsWith('/api/employees/')) { requireAdmin(auth); fail('Маршрут не найден', 404); }
       if (path === '/api/integrations' && req.method === 'GET') return json(await integrations(workspaceId));
       const channel = /^\/api\/integrations\/([a-z]+)(?:\/(test|send|webhook))?$/.exec(path);
       if (channel) {
         const [, provider, action] = channel;
         if (!PROVIDERS[provider]) fail('Площадка не найдена', 404);
+        if (auth.role !== 'admin' && !(req.method === 'POST' && provider === 'telegram' && action === 'send')) requireAdmin(auth);
         const old = await integration(workspaceId, provider);
         if (req.method === 'DELETE' && !action) {
           if (old) await rest('kontur_crm_integrations', { workspace_id: `eq.${workspaceId}`, id: `eq.${old.id}` }, { method: 'DELETE' });
