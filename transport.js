@@ -1,4 +1,4 @@
-import {platformConfig} from './platform-config.js';
+import {platformConfig} from './platform-config.js?v=264ace551765';
 
 export const isPages = platformConfig.mode === 'pages';
 export const setupUrl = isPages ? String(platformConfig.setupUrl || '') : '';

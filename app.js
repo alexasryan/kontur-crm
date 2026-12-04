@@ -1,7 +1,7 @@
-import {requestApi,login,logout,currentUser,isPages,setupUrl} from './transport.js';
-import {renderLeads,renderContacts,renderTasks,renderAnalytics,renderInbox,bindView} from './views.js';
-import {renderIntegrations,bindIntegrations} from './integrations.js';
-import {renderEmployees,bindEmployees,resetEmployees} from './employees.js';
+import {requestApi,login,logout,currentUser,isPages,setupUrl} from './transport.js?v=264ace551765';
+import {renderLeads,renderContacts,renderTasks,renderAnalytics,renderInbox,bindView} from './views.js?v=264ace551765';
+import {renderIntegrations,bindIntegrations} from './integrations.js?v=264ace551765';
+import {renderEmployees,bindEmployees,resetEmployees} from './employees.js?v=264ace551765';
 const app=document.querySelector('#app');
 const icons={refresh:'M20 7v5h-5 M4 17v-5h5 M6 6a8 8 0 0 1 13 3 M18 18a8 8 0 0 1-13-3',grid:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',leads:'M3 4h18l-7 8v7l-4 2v-9z',message:'M21 11a8 8 0 0 1-8 8H5l-4 3V11a10 10 0 0 1 20 0Z',users:'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M17 4a4 4 0 0 1 0 8 M22 21v-2a4 4 0 0 0-3-3.87',check:'m5 12 4 4L19 6',task:'M9 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9 M9 12l3 3L22 4',chart:'M4 20V10 M10 20V4 M16 20v-7 M22 20H2',plug:'m9 3 2 4 M17 3l2 4 M6 8h15v3a7 7 0 0 1-7 7h-2v4 M4 8h18',settings:'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8 M12 2v3 M12 19v3 M2 12h3 M19 12h3 M5 5l2 2 M17 17l2 2 M5 19l2-2 M17 7l2-2',search:'M21 21l-5-5 M18 10a8 8 0 1 0-16 0 8 8 0 0 0 16 0',bell:'M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9 M10 21h4',plus:'M12 5v14 M5 12h14',calendar:'M4 5h16v16H4z M8 2v6 M16 2v6 M4 11h16',chevron:'m9 5 7 7-7 7',close:'m6 6 12 12 M6 18 18 6',download:'M12 3v12 m-5-5 5 5 5-5 M4 16v5h16v-5',wallet:'M3 6h17v15H3z M3 6V3h14 M15 12h6v4h-6z',trend:'m3 17 6-6 4 4L21 5 M15 5h6v6',menu:'M3 6h18 M3 12h18 M3 18h18',help:'M12 17v.1 M9 8a3 3 0 0 1 6 0c0 2-3 2-3 5 M22 12a10 10 0 1 0-20 0 10 10 0 0 0 20 0'};
 export const icon=(name,size=18)=>`<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${icons[name]||icons.grid}"/></svg>`;
