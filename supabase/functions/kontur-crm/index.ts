@@ -299,7 +299,13 @@ export function createHandler(dependencies: Dependencies): (request: Request) =>
     try { response = await fetcher(`https://api.telegram.org/bot${token}/${method}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(10000) }); }
     catch { fail('Telegram временно недоступен. Повторите запрос.', 502); }
     let data: Json; try { data = await response.json(); } catch { fail('Некорректный ответ Telegram', 502); }
-    if (!response.ok || !data?.ok) fail('Telegram отклонил запрос. Проверьте токен и разрешения.', 502);
+    if (!response.ok || !data?.ok) {
+      if (response.status === 429) fail('Telegram ограничил частоту запросов. Повторите проверку позже.',429);
+      if (response.status === 401 || response.status === 404) fail('Telegram не принял токен бота. Проверьте действующий токен в @BotFather.',422);
+      if (response.status === 403) fail('Telegram запретил действие. Проверьте доступ бота к чату.',403);
+      if (response.status === 400) fail(method === 'setWebhook' ? 'Telegram отклонил адрес webhook или секрет.' : 'Telegram отклонил параметры запроса.',422);
+      fail('Telegram отклонил запрос. Проверьте токен и разрешения.', 502);
+    }
     return data.result;
   }
 
@@ -472,6 +478,7 @@ export function createHandler(dependencies: Dependencies): (request: Request) =>
           const config = await decrypt(old);
           if (action === 'test') {
             if (provider === 'telegram') {
+              if (!/^\d+:[A-Za-z0-9_-]{20,}$/.test(config.token || '')) fail('Формат сохранённого токена не соответствует токену Telegram. Скопируйте весь токен из @BotFather.',422);
               const bot = await telegram(config.token, 'getMe');
               const info = await telegram(config.token, 'getWebhookInfo');
               const matched = info.url === webhookUrl(old);

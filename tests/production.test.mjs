@@ -448,6 +448,20 @@ for (const provider of ['telegram','whatsapp','instagram','vk']) {
     assert.deepEqual(await (await post('/send',body)).json(),{ok:true,historySaved:false});
     assert.deepEqual(sent,[{telegram:'api.telegram.org',vk:'api.vk.com',whatsapp:'graph.facebook.com',instagram:'graph.instagram.com'}[provider]]);
     reject=true;
-    assert.equal((await post('/send',body)).status,502);
+    assert.equal((await post('/send',body)).status,provider==='telegram'?422:502);
   });
 }
+
+test('Telegram diagnostics distinguish bad credentials from a provider outage without exposing credentials',async()=>{
+  const store=fakeStorage();
+  const token='123456789:abcdefghijklmnopqrstuvwxyz012345678';
+  const handler=createHandler({env:{SUPABASE_URL:'https://qatestproject.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'qa-supabase-service-key'},
+    fetch:(url,init)=>new URL(url).hostname==='api.telegram.org'?jsonResponse({ok:false,description:token},401):store.fetcher(url,init)});
+  const path='/api/integrations/telegram';
+  await handler(edgeRequest(path,{method:'POST',body:{token}}));
+  const result=await handler(edgeRequest(path+'/test',{method:'POST'}));
+  assert.equal(result.status,422);
+  const body=await result.text();
+  assert.match(body,/BotFather/);
+  assert.ok(!body.includes(token));
+});
