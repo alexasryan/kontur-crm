@@ -288,7 +288,7 @@ export function createHandler(dependencies: Dependencies): (request: Request) =>
     const config = row ? await decrypt(row) : {};
     const publicConfig: Json = {};
     for (const field of ['accountId', 'phoneNumberId', 'appId']) if (config[field]) publicConfig[field] = config[field];
-    return { id: provider, name: PROVIDERS[provider], integrationId: row?.id || null, configured: !!row, status: row ? 'configured' : 'disconnected', updatedAt: row?.updated_at || null, webhookUrl: row ? webhookUrl(row) : null, config: publicConfig, capability: provider === 'telegram' ? 'native' : ['whatsapp', 'instagram', 'vk'].includes(provider) ? 'native_inbound' : 'normalized_webhook' };
+    return { id: provider, name: PROVIDERS[provider], integrationId: row?.id || null, configured: !!row, canReply: canReply(provider,config), status: row ? 'configured' : 'disconnected', updatedAt: row?.updated_at || null, webhookUrl: row ? webhookUrl(row) : null, config: publicConfig, capability: provider === 'telegram' ? 'native' : ['whatsapp', 'instagram', 'vk'].includes(provider) ? 'native_inbound' : 'normalized_webhook' };
   }
   async function integrations(workspaceId: string): Promise<Json[]> {
     const found = await rest('kontur_crm_integrations', { workspace_id: `eq.${workspaceId}`, select: '*' });
@@ -299,10 +299,37 @@ export function createHandler(dependencies: Dependencies): (request: Request) =>
     try { response = await fetcher(`https://api.telegram.org/bot${token}/${method}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(10000) }); }
     catch { fail('Telegram временно недоступен. Повторите запрос.', 502); }
     let data: Json; try { data = await response.json(); } catch { fail('Некорректный ответ Telegram', 502); }
-    if (!response.ok || !data.ok) fail('Telegram отклонил запрос. Проверьте токен и разрешения.', 502);
+    if (!response.ok || !data?.ok) fail('Telegram отклонил запрос. Проверьте токен и разрешения.', 502);
     return data.result;
   }
 
+  const outbound = ['telegram','whatsapp','instagram','vk'];
+  function canReply(provider: string, config: Json) {
+    return outbound.includes(provider) && !!config.token &&
+      (provider === 'telegram' || /^\d+$/.test(provider === 'whatsapp' ? config.phoneNumberId : config.accountId));
+  }
+  async function providerApi(provider: string, config: Json, to?: string, message?: string) {
+    if (!canReply(provider, config)) fail('Для ответов нужен токен и числовой ID канала.');
+    const vk = provider === 'vk', wa = provider === 'whatsapp';
+    const id = wa ? config.phoneNumberId : config.accountId;
+    const url = vk ? 'https://api.vk.com/method/' + (to ? 'messages.send' : 'groups.getById')
+      : 'https://graph.' + (wa ? 'facebook' : 'instagram') + '.com/v24.0/' + id + (to ? '/messages' : '?fields=id');
+    const body = vk ? new URLSearchParams({access_token:config.token, v:'5.199', ...(to
+      ? {peer_id:to, message:message!, random_id:String(crypto.getRandomValues(new Uint32Array(1))[0] % 2147483646 + 1)}
+      : {group_id:id})})
+      : to ? JSON.stringify(wa ? {messaging_product:'whatsapp',to,type:'text',text:{body:message}}
+        : {recipient:{id:to},message:{text:message}}) : undefined;
+    let result: Json, response: Response;
+    try {
+      response = await fetcher(url,{method:body?'POST':'GET',redirect:'error',signal:AbortSignal.timeout(12000),
+        headers:vk ? {} : {Authorization:'Bearer '+config.token,'Content-Type':'application/json'},body});
+      result = await response.json();
+    } catch { fail('Нет подтверждения от площадки. Проверьте историю перед повторной отправкой.',502); }
+    if (!response.ok || !result || result.error) fail('Площадка отклонила запрос. Проверьте права токена, ID и доступность диалога.',502);
+    if (to) {
+      if (!(vk ? Number(result.response)>0 : wa ? result.messages?.[0]?.id : result.message_id)) fail('Площадка не вернула ID сообщения. Проверьте диалог.',502);
+    } else if (String(vk ? result.response?.groups?.[0]?.id : result.id) !== id) fail('Площадка не подтвердила ID канала.',502);
+  }
   async function webhook(req: Request, id: string, url: URL): Promise<Response> {
     const found = await rest('kontur_crm_integrations', { id: `eq.${identifier(id)}`, select: '*', limit: '1' });
     const row = found[0];
@@ -356,7 +383,7 @@ export function createHandler(dependencies: Dependencies): (request: Request) =>
         const message = input.object?.message || input.object;
         if (message?.id !== undefined && message?.from_id) {
           const content = message.text || '[Вложение VK]';
-          events = [{ eventId: String(input.event_id || `${input.group_id || ''}:${message.peer_id || message.from_id}:${message.id}`), name: `VK ${message.from_id}`, title: String(content).slice(0, 100), notes: String(content), externalContactId: String(message.from_id) }];
+          events = [{ eventId: String(input.event_id || `${input.group_id || ''}:${message.peer_id || message.from_id}:${message.id}`), name: `VK ${message.from_id}`, title: String(content).slice(0, 100), notes: String(content), externalContactId: String(message.peer_id || message.from_id) }];
         }
       }
     } else {
@@ -364,6 +391,7 @@ export function createHandler(dependencies: Dependencies): (request: Request) =>
       if (!await equalSecret(supplied, config.webhookSecret)) fail('Неверный секрет вебхука', 401);
       if (provider === 'telegram') {
         const message = input.message || input.edited_message;
+        if (message && !message.text) message.text = message.caption || (message.photo ? '[Фото]' : message.voice ? '[Голосовое сообщение]' : message.document ? '[Документ]' : message.video ? '[Видео]' : '');
         if (!message?.text) return json({ ok: true, ignored: true });
         if (input.update_id === undefined || !message.chat?.id) fail('Некорректное событие Telegram');
         events = [{ eventId: String(input.update_id), name: [message.from?.first_name, message.from?.last_name].filter(Boolean).join(' ') || 'Telegram контакт', title: String(message.text).slice(0, 100), notes: String(message.text), externalContactId: String(message.chat.id) }];
@@ -402,18 +430,18 @@ export function createHandler(dependencies: Dependencies): (request: Request) =>
       if (path === '/api/logout' && req.method === 'POST') return json({ ok: true, delegated: true });
       if (path === '/api/state' && req.method === 'GET') {
         const [leads, tasks, channels] = await Promise.all([rows('leads', workspaceId), rows('tasks', workspaceId), integrations(workspaceId)]);
-        return json({ leads, tasks, integrations: channels, demo: false, authenticated: true, currentUser: { role: auth.role, email: auth.email, name: auth.name } });
+        return json({ leads, tasks, integrations: auth.role === "admin" ? channels : channels.map(({id,configured,canReply})=>({id,configured,canReply})), demo: false, authenticated: true, currentUser: { role: auth.role, email: auth.email, name: auth.name } });
       }
       if (path === '/api/employees') return await employees(req, auth);
       const employeeRoute = /^\/api\/employees\/([a-f\d-]+)$/i.exec(path);
       if (employeeRoute) return await employees(req, auth, employeeRoute[1]);
       if (path.startsWith('/api/employees/')) { requireAdmin(auth); fail('Маршрут не найден', 404); }
-      if (path === '/api/integrations' && req.method === 'GET') return json(await integrations(workspaceId));
+      if (path === '/api/integrations' && req.method === 'GET') { requireAdmin(auth); return json(await integrations(workspaceId)); }
       const channel = /^\/api\/integrations\/([a-z]+)(?:\/(test|send|webhook))?$/.exec(path);
       if (channel) {
         const [, provider, action] = channel;
         if (!PROVIDERS[provider]) fail('Площадка не найдена', 404);
-        if (auth.role !== 'admin' && !(req.method === 'POST' && provider === 'telegram' && action === 'send')) requireAdmin(auth);
+        if (auth.role !== 'admin' && !(req.method === 'POST' && outbound.includes(provider) && action === 'send')) requireAdmin(auth);
         const old = await integration(workspaceId, provider);
         if (req.method === 'DELETE' && !action) {
           if (old) await rest('kontur_crm_integrations', { workspace_id: `eq.${workspaceId}`, id: `eq.${old.id}` }, { method: 'DELETE' });
@@ -425,8 +453,13 @@ export function createHandler(dependencies: Dependencies): (request: Request) =>
           for (const field of ['token', 'webhookSecret', 'accountId', 'phoneNumberId', 'verifyToken', 'appId', 'appSecret', 'confirmationCode']) {
             if (input[field] !== undefined && input[field] !== null) { const value = text(input[field], 4096); if (value) config[field] = value; }
           }
+          if (!config.webhookSecret && ['vk','avito','tiktok','custom'].includes(provider)) fail('Задайте общий секрет webhook для площадки');
+          if (input.webhookSecret && config.webhookSecret.length < 16) fail('Минимум 16 символов для секрета webhook');
+          if (['whatsapp','instagram'].includes(provider) && (!config.appSecret || !config.verifyToken)) fail('Нужны App Secret и Verify Token');
+          if (provider === 'vk' && !config.confirmationCode) fail('Нужен код подтверждения VK');
           config.webhookSecret ||= hex(crypto.getRandomValues(new Uint8Array(24)));
           if (provider === 'telegram' && !/^[A-Za-z0-9_-]{1,256}$/.test(config.webhookSecret)) fail('Секрет Telegram: от 1 до 256 символов A–Z, a–z, 0–9, _ или -');
+          if (provider === 'telegram' && config.token && !/^[A-Za-z0-9_:-]+$/.test(config.token)) fail('Проверьте формат токена Telegram');
           if (provider === 'telegram' && !config.token) fail('Укажите токен Telegram');
           const id = old?.id || crypto.randomUUID();
           const row = { id, workspace_id: workspaceId, provider, secret: await encrypt(config, id, workspaceId), updated_at: isoNow() };
@@ -438,11 +471,22 @@ export function createHandler(dependencies: Dependencies): (request: Request) =>
           if (!old) fail('Сначала сохраните настройки');
           const config = await decrypt(old);
           if (action === 'test') {
-            if (provider !== 'telegram') return json({ ok: true, status: 'configured', verified: false, message: 'Настройки сохранены. Проверка внешнего API не выполнялась. Настройте webhook в кабинете площадки.' });
-            const bot = await telegram(config.token, 'getMe');
-            return json({ ok: true, verified: true, name: bot.username });
+            if (provider === 'telegram') {
+              const bot = await telegram(config.token, 'getMe');
+              const info = await telegram(config.token, 'getWebhookInfo');
+              const matched = info.url === webhookUrl(old);
+              return json({ok:true, verified:true, webhookMatched:matched, name:bot.username,
+                message:'@'+bot.username+' · '+(matched?'Адрес CRM подтверждён':'Нажмите «Подключить бота» для установки адреса CRM')+
+                  '. В очереди: '+Number(info.pending_update_count||0)+(info.last_error_date?'. Последняя ошибка доставки: '+new Date(info.last_error_date*1000).toISOString():'')});
+            }
+            if (canReply(provider,config)) {
+              await providerApi(provider,config);
+              return json({ok:true,verified:true,message:'API подтвердил доступ к ID канала. Для проверки доставки отправьте входящее сообщение.'});
+            }
+            const events = await rest('kontur_crm_events',{integration_id:'eq.'+old.id,select:'integration_id',limit:'1'});
+            return json({ok:true,verified:false,message:events.length?'Для этого подключения уже получали события.':'Событий ещё нет. Передайте обращение на сохранённый адрес.'});
           }
-          if (provider !== 'telegram') fail('Это действие доступно для Telegram');
+          if (action === 'webhook' && provider !== 'telegram') fail('Автоустановка доступна только для Telegram');
           if (action === 'webhook') {
             await telegram(config.token, 'setWebhook', { url: webhookUrl(old), secret_token: config.webhookSecret, allowed_updates: ['message'] });
             return json({ ok: true, webhookUrl: webhookUrl(old) });
@@ -451,14 +495,17 @@ export function createHandler(dependencies: Dependencies): (request: Request) =>
           const chatId = text(String(input.chatId || ''), 100), message = text(input.text, 4096);
           if (!chatId || !message) fail('Укажите chatId и text');
           const leadId = input.leadId ? identifier(text(input.leadId, 100)) : '';
+          if (!leadId || !canReply(provider, config)) fail('Нужен связанный лид и настроенный канал');
           if (leadId) {
             const lead = await record('leads', workspaceId, leadId);
             if (!lead) fail('Лид не найден', 404);
-            if (lead.source !== 'telegram' || lead.externalContactId !== chatId) fail('Лид не связан с указанным Telegram-чатом');
+            if (lead.source !== provider || lead.externalContactId !== chatId) fail('Лид не связан с указанным чатом');
           }
-          await telegram(config.token, 'sendMessage', { chat_id: chatId, text: message });
+          if (provider === 'telegram') await telegram(config.token, 'sendMessage', { chat_id: chatId, text: message });
+          else await providerApi(provider,config,chatId,message);
           let historySaved = false;
-          if (leadId) historySaved = await rpc('append_note', { p_workspace_id: workspaceId, p_lead_id: leadId, p_note: `Исходящее · ${isoNow()}\n${message}` });
+          try { historySaved = await rpc('append_note', { p_workspace_id: workspaceId, p_lead_id: leadId, p_note: `Исходящее · ${isoNow()}\n${message}` });
+          } catch { historySaved = false; }
           return json({ ok: true, historySaved });
         }
         fail('Метод не поддерживается', 405);
@@ -471,6 +518,8 @@ export function createHandler(dependencies: Dependencies): (request: Request) =>
         if (req.method === 'GET') return json(id ? previous : await rows(collection, workspaceId));
         if ((req.method === 'POST' && !id) || (['PATCH', 'PUT'].includes(req.method) && id)) {
           const { input } = await readJson(req);
+          if (previous?.externalContactId && 'source' in input && input.source !== previous.source) fail('Нельзя менять канал привязанного диалога');
+          if (previous && input.expectedUpdatedAt && previous.updatedAt !== input.expectedUpdatedAt) fail('Карточка обновилась. Откройте её заново перед сохранением.',409);
           const item = collection === 'leads' ? leadInput(input, previous || {}) : taskInput(input, previous || {});
           if (collection === 'tasks' && item.leadId && !await record('leads', workspaceId, item.leadId)) fail('Лид не найден');
           if (id) {

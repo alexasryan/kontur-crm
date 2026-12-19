@@ -420,3 +420,34 @@ test('Supabase Edge enforces bridge authorization, workspace boundaries and prot
     assert.equal(store.tables.kontur_crm_leads.find(row => row.id === foreignLeadId).workspace_id, workspaceB);
   });
 });
+
+for (const provider of ['telegram','whatsapp','instagram','vk']) {
+  test(provider+' replies require the linked lead, acknowledgement and separate history outcome',async()=>{
+    const store=fakeStorage();
+    const sent=[];
+    let reject=false;
+    const handler=createHandler({env:{SUPABASE_URL:'https://qatestproject.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'qa-supabase-service-key'},
+      fetch:async(input,init)=>{
+        const url=new URL(input);
+        if(url.pathname.endsWith('/kontur_crm_append_note'))throw Error('history unavailable');
+        if(url.hostname==='qatestproject.supabase.co')return store.fetcher(input,init);
+        sent.push(url.hostname);
+        if(reject)return jsonResponse({error:'provider failed'},400);
+        return jsonResponse({telegram:{ok:true,result:{message_id:1}},vk:{response:17},instagram:{message_id:'m'},whatsapp:{messages:[{id:'wamid.a'}]}}[provider]);
+      }});
+    const path='/api/integrations/'+provider;
+    const post=(suffix,body)=>handler(edgeRequest(path+suffix,{method:'POST',body}));
+    const saved=await post('',{token:'fixture-token',accountId:'77',phoneNumberId:'88',appSecret:'test',webhookSecret:'abcdefghijklmnop',confirmationCode:'yes',verifyToken:'test'});
+    assert.equal((await saved.json()).canReply,true);
+    const leadId=crypto.randomUUID();
+    store.tables.kontur_crm_leads.push({id:leadId,workspace_id:workspaceA,body:{id:leadId,externalContactId:'55',source:provider}});
+    const body={leadId,chatId:'55',text:'Ответ'};
+    assert.equal((await post('/send',{...body,chatId:'56'})).status,400);
+    assert.equal((await post('/send',{...body,leadId:''})).status,400);
+    assert.equal(sent.length,0);
+    assert.deepEqual(await (await post('/send',body)).json(),{ok:true,historySaved:false});
+    assert.deepEqual(sent,[{telegram:'api.telegram.org',vk:'api.vk.com',whatsapp:'graph.facebook.com',instagram:'graph.instagram.com'}[provider]]);
+    reject=true;
+    assert.equal((await post('/send',body)).status,502);
+  });
+}
