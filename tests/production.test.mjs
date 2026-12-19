@@ -431,13 +431,14 @@ for (const provider of ['telegram','whatsapp','instagram','vk']) {
         const url=new URL(input);
         if(url.pathname.endsWith('/kontur_crm_append_note'))throw Error('history unavailable');
         if(url.hostname==='qatestproject.supabase.co')return store.fetcher(input,init);
+        if(url.hostname==='api.telegram.org' && url.pathname.endsWith('/getMe'))return jsonResponse({ok:true,result:{id:123456789}});
         sent.push(url.hostname);
         if(reject)return jsonResponse({error:'provider failed'},400);
         return jsonResponse({telegram:{ok:true,result:{message_id:1}},vk:{response:17},instagram:{message_id:'m'},whatsapp:{messages:[{id:'wamid.a'}]}}[provider]);
       }});
     const path='/api/integrations/'+provider;
     const post=(suffix,body)=>handler(edgeRequest(path+suffix,{method:'POST',body}));
-    const saved=await post('',{token:'fixture-token',accountId:'77',phoneNumberId:'88',appSecret:'test',webhookSecret:'abcdefghijklmnop',confirmationCode:'yes',verifyToken:'test'});
+    const saved=await post('',{token:'bot123456789:abcdefghijklmnopqrstuvwxyz012345678',accountId:'77',phoneNumberId:'88',appSecret:'test',webhookSecret:'abcdefghijklmnop',confirmationCode:'yes',verifyToken:'test'});
     assert.equal((await saved.json()).canReply,true);
     const leadId=crypto.randomUUID();
     store.tables.kontur_crm_leads.push({id:leadId,workspace_id:workspaceA,body:{id:leadId,externalContactId:'55',source:provider}});
@@ -458,8 +459,8 @@ test('Telegram diagnostics distinguish bad credentials from a provider outage wi
   const handler=createHandler({env:{SUPABASE_URL:'https://qatestproject.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'qa-supabase-service-key'},
     fetch:(url,init)=>new URL(url).hostname==='api.telegram.org'?jsonResponse({ok:false,description:token},401):store.fetcher(url,init)});
   const path='/api/integrations/telegram';
-  await handler(edgeRequest(path,{method:'POST',body:{token}}));
-  const result=await handler(edgeRequest(path+'/test',{method:'POST'}));
+  const result=await handler(edgeRequest(path,{method:'POST',body:{token}}));
+  assert.equal(store.tables.kontur_crm_integrations.length,0);
   assert.equal(result.status,422);
   const body=await result.text();
   assert.match(body,/BotFather/);

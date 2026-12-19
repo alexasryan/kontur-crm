@@ -294,7 +294,13 @@ export function createHandler(dependencies: Dependencies): (request: Request) =>
     const found = await rest('kontur_crm_integrations', { workspace_id: `eq.${workspaceId}`, select: '*' });
     return Promise.all(Object.keys(PROVIDERS).map(provider => publicIntegration(found.find((row: Json) => row.provider === provider) || null, provider)));
   }
+  function botToken(raw: unknown): string {
+    const matches = String(raw || '').match(/\d{5,}:[A-Za-z0-9_-]{20,}/g);
+    if (matches?.length !== 1) fail('Нужен действующий токен Telegram. Получите его у @BotFather в разделе API Token.',422);
+    return matches[0];
+  }
   async function telegram(token: string, method: string, payload: Json = {}): Promise<Json> {
+    token = botToken(token);
     let response: Response;
     try { response = await fetcher(`https://api.telegram.org/bot${token}/${method}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(10000) }); }
     catch { fail('Telegram временно недоступен. Повторите запрос.', 502); }
@@ -465,8 +471,10 @@ export function createHandler(dependencies: Dependencies): (request: Request) =>
           if (provider === 'vk' && !config.confirmationCode) fail('Нужен код подтверждения VK');
           config.webhookSecret ||= hex(crypto.getRandomValues(new Uint8Array(24)));
           if (provider === 'telegram' && !/^[A-Za-z0-9_-]{1,256}$/.test(config.webhookSecret)) fail('Секрет Telegram: от 1 до 256 символов A–Z, a–z, 0–9, _ или -');
-          if (provider === 'telegram' && config.token && !/^[A-Za-z0-9_:-]+$/.test(config.token)) fail('Проверьте формат токена Telegram');
-          if (provider === 'telegram' && !config.token) fail('Укажите токен Telegram');
+          if (provider === 'telegram') {
+            config.token = botToken(config.token);
+            if (input.token || !old) await telegram(config.token, 'getMe');
+          }
           const id = old?.id || crypto.randomUUID();
           const row = { id, workspace_id: workspaceId, provider, secret: await encrypt(config, id, workspaceId), updated_at: isoNow() };
           if (old) await rest('kontur_crm_integrations', { workspace_id: `eq.${workspaceId}`, id: `eq.${old.id}` }, { method: 'PATCH', body: { secret: row.secret, updated_at: row.updated_at } });
@@ -478,7 +486,6 @@ export function createHandler(dependencies: Dependencies): (request: Request) =>
           const config = await decrypt(old);
           if (action === 'test') {
             if (provider === 'telegram') {
-              if (!/^\d+:[A-Za-z0-9_-]{20,}$/.test(config.token || '')) fail('Формат сохранённого токена не соответствует токену Telegram. Скопируйте весь токен из @BotFather.',422);
               const bot = await telegram(config.token, 'getMe');
               const info = await telegram(config.token, 'getWebhookInfo');
               const matched = info.url === webhookUrl(old);
